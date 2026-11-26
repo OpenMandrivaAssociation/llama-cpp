@@ -4,8 +4,8 @@
 
 %global pypi_name gguf
 # vX.Y.Z GitHub releases only ship nightly-tag.txt; the prebuilt web UI
-# is attached to the matching nightly (b12359 for 1.0.0).
-%global nightly_tag b12359
+# is attached to the matching nightly (b12774 for 1.1.0).
+%global nightly_tag b12774
 
 # Out-of-tree cmake/ninja can leave empty debugsourcefiles.list; rpm then
 # fails on x86_64/aarch64. Keep -debuginfo; skip empty -debugsource.
@@ -29,7 +29,7 @@
 
 Summary:		LLM inference in C/C++ (llama.cpp)
 Name:			llama-cpp
-Version:		1.0.0
+Version:		1.1.0
 Release:		1
 License:		MIT AND Apache-2.0 AND LicenseRef-Fedora-Public-Domain
 Group:			Sciences/Other
@@ -45,7 +45,7 @@ Source1:		https://github.com/ggml-org/llama.cpp/releases/download/%{nightly_tag}
 
 BuildRequires:	pkgconfig(libcurl)
 BuildRequires:	pkgconfig(openssl)
-BuildRequires:	cmake(ggml) >= 1.0.0
+BuildRequires:	cmake(ggml) >= 1.1.1
 BuildRequires:	git-core
 %if %{with examples}
 BuildRequires:	pkgconfig(python3)
@@ -60,7 +60,7 @@ BuildRequires:	python%{pyver}dist(requests)
 %endif
 
 Requires:	curl
-Requires:	%{mklibname ggml}%{?_isa} >= 1.0.0
+Requires:	%{mklibname ggml}%{?_isa} >= 1.1.1
 Recommends:	numactl
 # Runtime backends are dlopen'd from ggml; recommend the useful ones.
 Recommends:	ggml-backend-blas%{?_isa}
@@ -79,8 +79,8 @@ BuildOption:	-DCMAKE_C_COMPILER=clang
 BuildOption:	-DCMAKE_CXX_COMPILER=clang++
 BuildOption:	-DBUILD_SHARED_LIBS:BOOL=ON
 BuildOption:	-DLLAMA_USE_SYSTEM_GGML:BOOL=ON
-# v1.0.0 is a release tag. Upstream defaults this ON, which stamps
-# the CMake package version as 1.0.0-dev.
+# v1.1.0 is a release tag. Upstream defaults this ON, which stamps
+# the CMake package version as 1.1.0-dev.
 BuildOption:	-DLLAMA_BUILD_IS_DEV:BOOL=OFF
 BuildOption:	-DLLAMA_OPENSSL:BOOL=ON
 BuildOption:	-DLLAMA_BUILD_COMMON:BOOL=ON
@@ -100,12 +100,11 @@ BuildOption:	-DLLAMA_TOOLS_INSTALL:BOOL=ON
 
 # 0002: llama-export-lora used ggml_backend_cpu_init() which is not in
 #       libggml when backends are dlopen'd. Load CPU via the registry.
-# 0003: Apertus 1.5 (text + discrete vision/audio tokenizers). 1.0.0
-#       has Apertus text, not the discrete projectors. clip.cpp was
-#       folded into mtmd. Serialization is v4 (audio-track slices), so
-#       token_prefix/row_separator/suffix are v5 and are skipped when
-#       an older cache is loaded. Empty tool-call args become {} in
-#       the 1.5 jinja.
+# 0003: Apertus 1.5 (text + discrete vision/audio tokenizers). 1.1.0
+#       has Apertus text, not the discrete projectors. Serialization
+#       v5 is upstream audio_n_ctx, so token_prefix/row_separator/suffix
+#       are v6 and are skipped when an older cache is loaded. Empty
+#       tool-call args become {} in the 1.5 jinja.
 # 0004: recover leftover <|tools_suffix|> / function-as-key JSON so
 #       the OpenAI API gets structured tool_calls instead of HTTP 500.
 # 0005: Ollama GGUF translation layer (src/ollama-compat/). Load-time
@@ -144,7 +143,7 @@ ships). Set OLLAMA_LLAMA_CPP_COMPAT=0 to disable.
 Summary:	Development files for %{name}
 Group:		Development/C++
 Requires:	%{name}%{?_isa} = %{EVRD}
-Requires:	cmake(ggml) >= 1.0.0
+Requires:	cmake(ggml) >= 1.1.1
 
 %description devel
 Headers, pkg-config and CMake package config for llama.cpp.

@@ -1,15 +1,46 @@
-Fix Apertus tool parsing so leftover <|tools_suffix|> is not HTTP 500.
-
-The autoparser often drops the section closer. The model then emits
-<|tools_prefix|>[{"name": args}]<|tools_suffix|> and the PEG leftover
-became a 500. Ignore leftover special-token closers, use section_end
-when the prefix was parked on per_call_start, and recover function-as-key
-JSON into OpenAI tool_calls. Refreshed for the 0.7.0 common_chat_input
-parser.
-
---- a/common/chat.cpp
-+++ b/common/chat.cpp
-@@ -17,6 +17,7 @@
+diff -ruN a/common/chat-auto-parser-generator.cpp c/common/chat-auto-parser-generator.cpp
+--- a/common/chat-auto-parser-generator.cpp	2026-11-26 08:38:27.000000000 +0100
++++ c/common/chat-auto-parser-generator.cpp	2026-11-26 14:29:04.491862287 +0100
+@@ -222,8 +222,14 @@
+ 
+     auto tools_parser = p.eps();
+     if (format.section_start.empty() && !format.per_call_start.empty()) {
++        // Apertus-style: one prefix around an array, one suffix around the
++        // whole section. Analysis often parks the prefix on per_call_start
++        // and the suffix on section_end, then this branch ignored section_end
++        // and left `<|tools_suffix|>` unparsed (HTTP 500).
++        const std::string & closer =
++            !format.per_call_end.empty() ? format.per_call_end : format.section_end;
+         auto single_tool_parser = p.standard_json_tools(
+-            format.per_call_start, format.per_call_end, inputs.tools, inputs.parallel_tool_calls,
++            format.per_call_start, closer, inputs.tools, inputs.parallel_tool_calls,
+             inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED, name_field, args_field, format.tools_array_wrapped,
+             format.fun_name_is_key, format.id_field, format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger, inputs.tool_choice);
+         tools_parser = p.trigger_rule("tool-calls", p.one_or_more(single_tool_parser + p.space()));
+diff -ruN a/common/chat-diff-analyzer.cpp c/common/chat-diff-analyzer.cpp
+--- a/common/chat-diff-analyzer.cpp	2026-11-26 08:38:27.000000000 +0100
++++ c/common/chat-diff-analyzer.cpp	2026-11-26 14:29:04.492192102 +0100
+@@ -1096,6 +1096,16 @@
+         if (calls_one > 0 && calls_one == calls_two) {
+             format.section_end = format.per_call_end;
+             format.per_call_end.clear();
++            // Same count for the opener means it wraps the whole section
++            // (Apertus `<|tools_prefix|>[call, call]<|tools_suffix|>`), not each call.
++            if (!format.per_call_start.empty()) {
++                size_t start_one = count_occurrences(one_vs_two->output_A, format.per_call_start);
++                size_t start_two = count_occurrences(one_vs_two->output_B, format.per_call_start);
++                if (start_one > 0 && start_one == start_two) {
++                    format.section_start = format.per_call_start;
++                    format.per_call_start.clear();
++                }
++            }
+         }
+     }
+ }
+diff -ruN a/common/chat.cpp c/common/chat.cpp
+--- a/common/chat.cpp	2026-11-26 08:38:27.000000000 +0100
++++ c/common/chat.cpp	2026-11-26 14:29:04.491466022 +0100
+@@ -18,6 +18,7 @@
  #include "peg-parser.h"
  
  #include <algorithm>
@@ -17,7 +48,7 @@ parser.
  #include <cstdio>
  #include <cstdlib>
  #include <ctime>
-@@ -1602,6 +1603,80 @@
+@@ -1897,6 +1898,80 @@
      return common_chat_peg_parse(params.parser, input, is_partial, params);
  }
  
@@ -98,7 +129,7 @@ parser.
  common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_parser,
                                        const common_chat_input &         input,
                                        bool                              is_partial,
-@@ -1628,10 +1703,38 @@
+@@ -1926,10 +2001,38 @@
      common_peg_parse_context ctx(std::move(effective_input.text), std::move(effective_input.tokens), flags);
      auto result = parser.parse(ctx);
  
@@ -138,7 +169,7 @@ parser.
              // Try to extract any partial results from what was successfully parsed
              common_chat_msg msg;
              msg.role = "assistant";
-@@ -1644,6 +1747,7 @@
+@@ -1942,6 +2045,7 @@
                  mapper = std::make_unique<common_chat_peg_mapper>(msg);
              }
              mapper->from_ast(ctx.ast, result);
@@ -146,7 +177,7 @@ parser.
  
              if (ctx.is_debug()) {
                  fprintf(stderr, "\nAST for partial parse (fail):\n%s\n", ctx.ast.dump().c_str());
-@@ -1651,7 +1755,7 @@
+@@ -1949,7 +2053,7 @@
              }
              return msg;
          }
@@ -155,7 +186,7 @@ parser.
          LOG_DBG("%s: full %s output triggering error:\n=== BEGIN ===\n%s\n=== END ===\n", __func__, common_chat_format_name(params.format), ctx.input.c_str());
          throw std::runtime_error(std::string("The model produced output that does not match the expected ") + common_chat_format_name(params.format) + " format");
      }
-@@ -1668,6 +1772,7 @@
+@@ -1966,6 +2070,7 @@
          mapper = std::make_unique<common_chat_peg_mapper>(msg);
      }
      mapper->from_ast(ctx.ast, result);
@@ -163,40 +194,3 @@ parser.
  
      if (ctx.is_debug()) {
          fprintf(stderr, "\nAST for %s parse:\n%s\n", is_partial ? "partial" : "full", ctx.ast.dump().c_str());
---- a/common/chat-auto-parser-generator.cpp
-+++ b/common/chat-auto-parser-generator.cpp
-@@ -208,8 +208,14 @@
- 
-     auto tools_parser = p.eps();
-     if (format.section_start.empty() && !format.per_call_start.empty()) {
-+        // Apertus-style: one prefix around an array, one suffix around the
-+        // whole section. Analysis often parks the prefix on per_call_start
-+        // and the suffix on section_end, then this branch ignored section_end
-+        // and left `<|tools_suffix|>` unparsed (HTTP 500).
-+        const std::string & closer =
-+            !format.per_call_end.empty() ? format.per_call_end : format.section_end;
-         auto single_tool_parser = p.standard_json_tools(
--            format.per_call_start, format.per_call_end, inputs.tools, inputs.parallel_tool_calls,
-+            format.per_call_start, closer, inputs.tools, inputs.parallel_tool_calls,
-             inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED, name_field, args_field, format.tools_array_wrapped,
-             format.fun_name_is_key, format.id_field, format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger);
-         tools_parser = p.trigger_rule("tool-calls", p.one_or_more(single_tool_parser + p.space()));
---- a/common/chat-diff-analyzer.cpp
-+++ b/common/chat-diff-analyzer.cpp
-@@ -1096,6 +1096,16 @@
-         if (calls_one > 0 && calls_one == calls_two) {
-             format.section_end = format.per_call_end;
-             format.per_call_end.clear();
-+            // Same count for the opener means it wraps the whole section
-+            // (Apertus `<|tools_prefix|>[call, call]<|tools_suffix|>`), not each call.
-+            if (!format.per_call_start.empty()) {
-+                size_t start_one = count_occurrences(one_vs_two->output_A, format.per_call_start);
-+                size_t start_two = count_occurrences(one_vs_two->output_B, format.per_call_start);
-+                if (start_one > 0 && start_one == start_two) {
-+                    format.section_start = format.per_call_start;
-+                    format.per_call_start.clear();
-+                }
-+            }
-         }
-     }
- }
