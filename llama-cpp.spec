@@ -36,7 +36,7 @@ Group:			Sciences/Other
 URL:			https://github.com/ggml-org/llama.cpp
 Source0:		https://github.com/ggml-org/llama.cpp/archive/v%{version}/llama.cpp-%{version}.tar.gz
 # Official prebuilt web UI from the matching nightly (see nightly_tag).
-# cmake embeds tools/ui/dist; without this it tries npm or Hugging Face
+# cmake embeds ui/apps/chat/dist; without this it tries npm or Hugging Face
 # (ABF is offline).
 Source1:		https://github.com/ggml-org/llama.cpp/releases/download/%{nightly_tag}/llama-%{nightly_tag}-ui.tar.gz
 
@@ -89,8 +89,8 @@ BuildOption:	-DLLAMA_BUILD_SERVER:BOOL=ON
 BuildOption:	-DLLAMA_BUILD_APP:BOOL=ON
 BuildOption:	-DLLAMA_BUILD_EXAMPLES=%{build_examples}
 BuildOption:	-DLLAMA_BUILD_TESTS=%{build_test}
-# Embed Source1 (extracted to tools/ui/dist in %prep). scripts/ui-assets.cmake
-# uses that tree first and returns, ignoring the flags below. 1.0's
+# Embed Source1 (extracted to ui/apps/chat/dist in %prep). scripts/ui-assets.cmake
+# uses that tree first and returns, ignoring the flags below.
 # LLAMA_BUILD_UI means an npm build (default OFF). LLAMA_USE_PREBUILT_UI
 # means a Hugging Face download (default ON). Both stay OFF so a missing
 # dist cannot fall through to npm or the network. ABF builders are offline.
@@ -217,10 +217,10 @@ Merge a GGUF LoRA into a base GGUF:
 %prep
 %autosetup -p1 -n llama.cpp-%{version}
 
-# cmake priority 1: tools/ui/dist/index.html → embed, skip npm / Hugging Face.
-mkdir -p tools/ui/dist
-tar -xzf %{SOURCE1} --strip-components=1 -C tools/ui/dist
-test -f tools/ui/dist/index.html
+# cmake priority 1: ui/apps/chat/dist/index.html → embed, skip npm / Hugging Face.
+mkdir -p ui/apps/chat/dist
+tar -xzf %{SOURCE1} --strip-components=1 -C ui/apps/chat/dist
+test -f ui/apps/chat/dist/index.html
 
 rm -rf examples/llama.android 2>/dev/null || true
 find . -name '.gitignore' -delete 2>/dev/null || true
@@ -236,7 +236,7 @@ fi
 
 # Fail the build if cmake silently fell back to an empty UI.
 %build -a
-uih=$(find . -path '*/tools/ui/ui.h' -print -quit)
+uih=$(find . -path '*/ui/apps/chat/ui.h' -print -quit)
 test -n "$uih" && grep -q 'LLAMA_UI_HAS_ASSETS 1' "$uih"
 
 %if %{with examples}
