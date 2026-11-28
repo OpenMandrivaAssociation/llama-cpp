@@ -695,13 +695,6 @@ diff -ruN a/src/llama-arch.cpp b/src/llama-arch.cpp
      { LLM_KV_GENERAL_VERSION,                        "general.version"                       },
      { LLM_KV_GENERAL_URL,                            "general.url"                           },
      { LLM_KV_GENERAL_DESCRIPTION,                    "general.description"                   },
-@@ -1435,6 +1436,7 @@
-         name += suffix;
-     }
- 
-+        case LLM_ARCH_APERTUS:
-     return name;
- }
  
 diff -ruN a/src/llama-arch.h b/src/llama-arch.h
 --- a/src/llama-arch.h	2026-11-26 08:38:27.000000000 +0100
