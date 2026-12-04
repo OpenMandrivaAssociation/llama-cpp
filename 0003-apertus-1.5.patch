@@ -1,67 +1,34 @@
 diff -ruN a/conversion/__init__.py b/conversion/__init__.py
---- a/conversion/__init__.py	2026-11-26 08:38:27.000000000 +0100
-+++ b/conversion/__init__.py	2026-11-26 14:29:04.469234858 +0100
-@@ -23,6 +23,8 @@
-     "RicursiveForCausalLM": "ricursive",
-     "FlintForCausalLM": "flint",
-     "ApertusForCausalLM": "llama",
-+    "Apertus1p5ForConditionalGeneration": "llama",
-+    "Apertus1p5TextForCausalLM": "llama",
-     "ArceeForCausalLM": "llama",
-     "ArcticForCausalLM": "arctic",
-     "AudioFlamingo3ForConditionalGeneration": "qwen",
-@@ -355,6 +357,7 @@
+--- a/conversion/__init__.py	2026-12-04 08:17:21.000000000 +0100
++++ b/conversion/__init__.py	2026-12-04 14:21:23.673717090 +0100
+@@ -364,6 +364,7 @@
  
  
  MMPROJ_MODEL_MAP: dict[str, str] = {
-+    "Apertus1p5ForConditionalGeneration": "llama",
++    "Apertus1p5ForConditionalGeneration": "apertus",
      "AudioFlamingo3ForConditionalGeneration": "ultravox",
      "ChatterboxModel": "chatterbox",
      "ClefModel": "clef",
-diff -ruN a/conversion/llama.py b/conversion/llama.py
---- a/conversion/llama.py	2026-11-26 08:38:27.000000000 +0100
-+++ b/conversion/llama.py	2026-11-26 14:29:04.469507192 +0100
-@@ -11,7 +11,7 @@
- if TYPE_CHECKING:
-     from torch import Tensor
+diff -ruN a/conversion/apertus.py b/conversion/apertus.py
+--- a/conversion/apertus.py	2026-12-04 08:17:21.000000000 +0100
++++ b/conversion/apertus.py	2026-12-04 14:22:02.110184045 +0100
+@@ -1,8 +1,11 @@
+ from __future__ import annotations
  
--from .base import ModelBase, TextModel, gguf, logger
-+from .base import LazyTorchTensor, MmprojModel, ModelBase, TextModel, gguf, logger
+ import json
++import math
+ 
+-from .base import ModelBase, gguf
++import torch
++
++from .base import LazyTorchTensor, MmprojModel, ModelBase, gguf
+ from .llama import LlamaModel
  
  
- @ModelBase.register(
-@@ -465,3 +465,150 @@
-             return
- 
-         yield from super().modify_tensors(data_torch, name, bid)
-+
-+
-+
-+@ModelBase.register(
-+    "Apertus1p5ForConditionalGeneration",
-+    "Apertus1p5TextForCausalLM",
-+)
-+class Apertus1p5Model(ApertusModel):
-+    model_arch = gguf.MODEL_ARCH.APERTUS
-+
-+    def set_vocab(self):
-+        super().set_vocab()
-+
-+        with open(self.dir_model / "tokenizer.json", encoding="utf-8") as f:
-+            tokenizer_json = json.load(f)
-+        added_tokens = {token["content"]: token["id"] for token in tokenizer_json["added_tokens"]}
-+
-+        self.gguf_writer.add_eot_token_id(added_tokens["<|assistant_end|>"])
-+        self.gguf_writer.add_eom_token_id(added_tokens["<|tools_suffix|>"])
-+
-+    def set_gguf_parameters(self):
-+        super().set_gguf_parameters()
-+
-+        n_vocab = self.hparams["vocab_size"]
-+        n_vocab_out = self.hparams["output_vocab_size"]
-+        if not 0 < n_vocab_out <= n_vocab:
-+            raise ValueError(f"Invalid output vocabulary size {n_vocab_out} for input vocabulary size {n_vocab}")
-+        self.gguf_writer.add_vocab_size_out(n_vocab_out)
+@@ -72,3 +75,122 @@
+         if type(n_vocab_out) is not int or not 0 < n_vocab_out <= n_vocab:
+             raise ValueError(f"Invalid output vocabulary size {n_vocab_out} for input vocabulary size {n_vocab}")
+         self.gguf_writer.add_vocab_size_out(n_vocab_out)
 +
 +
 +@ModelBase.register("Apertus1p5ForConditionalGeneration")
@@ -182,17 +149,9 @@ diff -ruN a/conversion/llama.py b/conversion/llama.py
 +            yield "a.codebook.weight", data_torch
 +            return
 diff -ruN a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
---- a/gguf-py/gguf/constants.py	2026-11-26 08:38:27.000000000 +0100
-+++ b/gguf-py/gguf/constants.py	2026-11-26 14:29:04.470191962 +0100
-@@ -107,6 +107,7 @@
- 
-     class LLM:
-         VOCAB_SIZE                        = "{arch}.vocab_size"
-+        VOCAB_SIZE_OUT                    = "{arch}.vocab_size_out"
-         VOCAB_SIZE_UNPADDED               = "{arch}.vocab_size_unpadded"
-         CONTEXT_LENGTH                    = "{arch}.context_length"
-         EMBEDDING_LENGTH                  = "{arch}.embedding_length"
-@@ -497,6 +498,13 @@
+--- a/gguf-py/gguf/constants.py	2026-12-04 08:17:21.000000000 +0100
++++ b/gguf-py/gguf/constants.py	2026-12-04 14:21:48.546019261 +0100
+@@ -499,6 +499,13 @@
          WINDOW_SIZE           = "clip.vision.window_size"
          FEATURE_LAYERS        = "clip.vision.feature_layer" # Granite4 Vision
          IMAGE_GRID_PINPOINTS  = "clip.vision.image_grid_pinpoints" # Granite4 Vision
@@ -206,7 +165,7 @@ diff -ruN a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
  
          class Attention:
              HEAD_COUNT      = "clip.vision.attention.head_count"
-@@ -536,6 +544,15 @@
+@@ -538,6 +545,15 @@
          WINDOW_SIZE         = "clip.audio.window_size"
          LOCAL_BLOCK_COUNT   = "clip.audio.local_block_count" # mimo-v2.5: input_local_transformer layer count
          LOCAL_GROUP_SIZE    = "clip.audio.local_group_size"  # mimo-v2.5: input_local_transformer grouping size
@@ -218,11 +177,11 @@ diff -ruN a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
 +        DOWNSAMPLE_RATIOS   = "clip.audio.downsample_ratios"
 +        RESIDUAL_BLOCK_COUNT = "clip.audio.residual_block_count"
 +        DILATION_GROWTH_RATE = "clip.audio.dilation_growth_rate"
-+        LSTM_BLOCK_COUNT     = "clip.audio.lstm_block_count"
++        LSTM_BLOCK_COUNT    = "clip.audio.lstm_block_count"
          ROPE_DIMS           = "clip.audio.rope_dims"         # nemotron-transcribe
  
          class Speaker: # nemotron-transcribe
-@@ -7715,6 +7732,8 @@
+@@ -7826,6 +7842,8 @@
      MIMO_AUDIO     = "mimo_audio"
      GRANITE4_VISION = "granite4_vision"
      MUSE_GLIMMER   = "muse-glimmer"
@@ -232,19 +191,9 @@ diff -ruN a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
      D1OMNI_V       = "d1omni_v"  # lfm2 vision, without separator tokens
      D1OMNI_A       = "d1omni_a"  # lfm2a audio, with a residual block after the projector
 diff -ruN a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
---- a/gguf-py/gguf/gguf_writer.py	2026-11-26 08:38:27.000000000 +0100
-+++ b/gguf-py/gguf/gguf_writer.py	2026-11-26 14:29:04.470779990 +0100
-@@ -704,6 +704,9 @@
-     def add_vocab_size_unpadded(self, size: int) -> None:
-         self.add_uint32(Keys.LLM.VOCAB_SIZE_UNPADDED.format(arch=self.arch), size)
- 
-+    def add_vocab_size_out(self, size: int) -> None:
-+        self.add_uint32(Keys.LLM.VOCAB_SIZE_OUT.format(arch=self.arch), size)
-+
-     def add_context_length(self, length: int) -> None:
-         self.add_uint32(Keys.LLM.CONTEXT_LENGTH.format(arch=self.arch), length)
- 
-@@ -1701,6 +1704,27 @@
+--- a/gguf-py/gguf/gguf_writer.py	2026-12-04 08:17:21.000000000 +0100
++++ b/gguf-py/gguf/gguf_writer.py	2026-12-04 14:21:23.697717382 +0100
+@@ -1711,6 +1711,27 @@
      def add_vision_image_grid_pinpoints(self, layers: Sequence[Sequence[int]]) -> None:
          self.add_array(Keys.ClipVision.IMAGE_GRID_PINPOINTS, layers)
  
@@ -272,7 +221,7 @@ diff -ruN a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
      def add_vision_sam_layers_count(self, value: int) -> None:
          self.add_uint32(Keys.ClipVision.SAM.BLOCK_COUNT, value)
  
-@@ -1739,6 +1763,33 @@
+@@ -1749,6 +1770,33 @@
      def add_audio_attention_layernorm_eps(self, value: float) -> None:
          self.add_float32(Keys.ClipAudio.Attention.LAYERNORM_EPS, value)
  
@@ -306,487 +255,9 @@ diff -ruN a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
      def add_audio_num_mel_bins(self, value: int) -> None:
          self.add_uint32(Keys.ClipAudio.NUM_MEL_BINS, value)
  
-diff -ruN a/models/templates/swiss-ai-Apertus-v1.5.jinja b/models/templates/swiss-ai-Apertus-v1.5.jinja
---- a/models/templates/swiss-ai-Apertus-v1.5.jinja	1970-01-01 01:00:00.000000000 +0100
-+++ b/models/templates/swiss-ai-Apertus-v1.5.jinja	2026-11-26 14:29:04.471084985 +0100
-@@ -0,0 +1,374 @@
-+{%- macro render_typescript_type(param_spec, required_params, is_nullable=false) -%}
-+    {%- if param_spec.type == "array" -%}
-+        {%- if param_spec['items'] -%}
-+            {%- if param_spec['items']['type'] == "string" -%}
-+                {{- "string[]" }}
-+            {%- elif param_spec['items']['type'] == "number" -%}
-+                {{- "number[]" }}
-+            {%- elif param_spec['items']['type'] == "integer" -%}
-+                {{- "number[]" }}
-+            {%- elif param_spec['items']['type'] == "boolean" -%}
-+                {{- "boolean[]" }}
-+            {%- else -%}
-+                {%- set inner_type = render_typescript_type(param_spec['items'], required_params) -%}
-+                {%- if inner_type == "object | object" or inner_type|length > 50 -%}
-+                    {{- "any[]" }}
-+                {%- else -%}
-+                    {{- inner_type + "[]" }}
-+                {%- endif -%}
-+            {%- endif -%}
-+            {%- if param_spec.nullable -%}
-+                {{- " | null" }}
-+            {%- endif -%}
-+        {%- else -%}
-+            {{- "any[]" }}
-+            {%- if param_spec.nullable -%}
-+                {{- " | null" }}
-+            {%- endif -%}
-+        {%- endif -%}
-+    {%- elif param_spec.type is defined and param_spec.type is iterable and param_spec.type is not string and param_spec.type is not mapping and param_spec.type[0] is defined -%}
-+        {#- Handle array of types like ["object", "object"] from Union[dict, list] #}
-+        {%- if param_spec.type | length > 1 -%}
-+            {{- param_spec.type | join(" | ") }}
-+        {%- else -%}
-+            {{- param_spec.type[0] }}
-+        {%- endif -%}
-+    {%- elif param_spec.oneOf -%}
-+        {#- Handle oneOf schemas - check for complex unions and fallback to any #}
-+        {%- set has_object_variants = false -%}
-+        {%- for variant in param_spec.oneOf -%}
-+            {%- if variant.type == "object" -%}
-+                {%- set has_object_variants = true -%}
-+            {%- endif -%}
-+        {%- endfor -%}
-+        {%- if has_object_variants and param_spec.oneOf|length > 1 -%}
-+            {{- "any" }}
-+        {%- else -%}
-+            {%- for variant in param_spec.oneOf -%}
-+                {{- render_typescript_type(variant, required_params) -}}
-+                {%- if variant.description %}
-+                    {{- "// " + variant.description }}
-+                {%- endif -%}
-+                {%- if variant.default is defined %}
-+                    {{ "// default: " + variant.default|tojson }}
-+                {%- endif -%}
-+                {%- if not loop.last %}
-+                    {{- " | " }}
-+                {% endif -%}
-+            {%- endfor -%}
-+        {%- endif -%}
-+    {%- elif param_spec.type == "string" -%}
-+        {%- if param_spec.enum -%}
-+            {{- '"' + param_spec.enum|join('" | "') + '"' -}}
-+        {%- else -%}
-+            {{- "string" }}
-+            {%- if param_spec.nullable %}
-+                {{- " | null" }}
-+            {%- endif -%}
-+        {%- endif -%}
-+    {%- elif param_spec.type == "number" -%}
-+        {{- "number" }}
-+    {%- elif param_spec.type == "integer" -%}
-+        {{- "number" }}
-+    {%- elif param_spec.type == "boolean" -%}
-+        {{- "boolean" }}
-+    {%- elif param_spec.type == "object" -%}
-+        {%- if param_spec.properties -%}
-+            {{- "{\n" }}
-+            {%- for prop_name, prop_spec in param_spec.properties.items() -%}
-+                {{- prop_name -}}
-+                {%- if prop_name not in (param_spec.required or []) -%}
-+                    {{- "?" }}
-+                {%- endif -%}
-+                {{- ": " }}
-+                {{ render_typescript_type(prop_spec, param_spec.required or []) }}
-+                {%- if not loop.last -%}
-+                    {{-", " }}
-+                {%- endif -%}
-+            {%- endfor -%}
-+            {{- "}" }}
-+        {%- else -%}
-+            {{- "object" }}
-+        {%- endif -%}
-+    {%- else -%}
-+        {{- "any" }}
-+    {%- endif -%}
-+{%- endmacro -%}
-+
-+{%- macro render_tools(tools) -%}
-+    {%- for tool in tools %}
-+        {%- if tool.function %}
-+            {%- set tool = tool.function %}
-+        {%- endif %}
-+        {{- "// " + tool.description + "\n" }}
-+        {{- "type "+ tool.name + " = " }}
-+        {%- if tool.parameters and tool.parameters.properties %}
-+            {{- "(_: {\n" }}
-+            {%- for param_name, param_spec in tool.parameters.properties.items() %}
-+                {%- if param_spec.description %}
-+                    {{- "// " + param_spec.description + "\n" }}
-+                {%- endif %}
-+                {{- param_name }}
-+                {%- if param_name not in (tool.parameters.required or []) -%}
-+                    {{- "?" }}
-+                {%- endif -%}
-+                {{- ": " }}
-+                {{- render_typescript_type(param_spec, tool.parameters.required or []) }}
-+                {%- if param_spec.default is defined -%}
-+                    {%- if param_spec.enum %}
-+                        {{- ", // default: " + param_spec.default }}
-+                    {%- elif param_spec.oneOf %}
-+                        {{- "// default: " + param_spec.default }}
-+                    {%- else %}
-+                        {{- ", // default: " + param_spec.default|tojson }}
-+                    {%- endif -%}
-+                {%- endif -%}
-+                {%- if not loop.last %}
-+                    {{- ",\n" }}
-+                {%- else %}
-+                    {{- "\n" }}
-+                {%- endif -%}
-+            {%- endfor %}
-+            {{- "}) => any;" }}
-+        {%- else -%}
-+            {{- "() => any;" }}
-+        {%- endif -%}
-+        {%- if not loop.last -%}
-+            {{- "\n" }}
-+        {%- endif -%}
-+    {%- endfor %}
-+{%- endmacro -%}
-+
-+{#- llama.cpp's autoparser probes with arguments={} (falsy in Jinja).
-+   Treat missing/empty args as {} instead of raising, or parser generation
-+   fails and leftover <|tools_suffix|> leaves the UI on "Processing...". -#}
-+{%- macro render_tool_call(tool_call) -%}
-+    {%- if tool_call.function -%}
-+        {%- set tool_call = tool_call.function -%}
-+    {%- endif -%}
-+    {%- if tool_call.name is defined and tool_call.name -%}
-+        {%- if tool_call.arguments is string -%}
-+            {%- set tc_args = tool_call.arguments -%}
-+        {%- elif tool_call.arguments is defined and tool_call.arguments -%}
-+            {%- set tc_args = tool_call.arguments | tojson -%}
-+        {%- else -%}
-+            {%- set tc_args = '{}' -%}
-+        {%- endif -%}
-+        {{- '{"' + tool_call.name + '": ' + tc_args + '}' }}
-+    {%- endif -%}
-+{%- endmacro -%}
-+
-+{{ bos_token }}
-+
-+{%- set system_token = '<|system_start|>' -%}
-+{%- set end_system_token = '<|system_end|>' -%}
-+{%- set developer_token = '<|developer_start|>' -%}
-+{%- set end_developer_token = '<|developer_end|>' -%}
-+{%- set user_token = '<|user_start|>' -%}
-+{%- set end_user_token = '<|user_end|>' -%}
-+{%- set assistant_token = '<|assistant_start|>' -%}
-+{%- set end_assistant_token = '<|assistant_end|>' -%}
-+{%- set inner_token = '<|inner_prefix|>' -%}
-+{%- set outer_token = '<|inner_suffix|>' -%}
-+{%- set tool_calls_token = '<|tools_prefix|>' -%}
-+{%- set end_tool_calls_token = '<|tools_suffix|>' -%}
-+{%- set tool_output_start_token = '<|tool_output_start|>' -%}
-+{%- set tool_output_end_token = '<|tool_output_end|>' -%}
-+{%- set image_token = '<|image|>' -%}
-+{%- set audio_token = '<|audio|>' -%}
-+
-+{%- set ns = namespace(in_assistant=false, in_tool=false, in_inner=false, waiting_for_tool_outputs=false, assistant_format=none) -%}
-+
-+{%- if messages and messages[0].role == 'system' -%}
-+    {%- if "content" in messages[0] -%}
-+        {%- if messages[0].content is string -%}
-+            {{ system_token + messages[0].content + end_system_token }}
-+        {%- elif messages[0].content is mapping and "text" in messages[0].content -%}
-+            {{ system_token + messages[0].content.text + end_system_token }}
-+        {%- else -%}
-+            {{- raise_exception("Invalid system message") -}}
-+        {%- endif -%}
-+    {%- else -%}
-+        {{- raise_exception("Invalid system message") -}}
-+    {%- endif -%}
-+    {%- set loop_messages = messages[1:] -%}
-+{%- else -%}
-+    {{ system_token + 'You are Apertus 1.5 Omni, a multimodal assistant developed by the Swiss AI Initiative. Extended from Apertus 1 via continued pretraining, you understand images and audio and respond in text.' + end_system_token }}
-+    {%- set loop_messages = messages -%}
-+{%- endif -%}
-+
-+{{ developer_token + 'Deliberation: ' }}
-+{%- if enable_thinking is defined and enable_thinking -%}
-+    {{ 'enabled\n' }}
-+{%- else -%}
-+    {{ 'disabled\n' }}
-+{%- endif -%}
-+{%- if tools is defined and tools -%}
-+    {{ 'Tool Capabilities:\n' + render_tools(tools) }}
-+{%- else -%}
-+    {{ 'Tool Capabilities: disabled' }}
-+{%- endif -%}
-+{{ end_developer_token }}
-+
-+{%- for message in loop_messages -%}
-+    {%- if message.role == 'user' -%}
-+        {%- set ns.in_inner = false -%}
-+        {%- if ns.in_tool -%}
-+            {{ tool_output_end_token }}
-+            {%- set ns.in_tool = false -%}
-+        {%- endif -%}
-+        {%- if ns.in_assistant -%}
-+            {{ end_assistant_token }}
-+            {%- set ns.in_assistant = false -%}
-+        {%- endif -%}
-+        {%- if "content" in message -%}
-+            {{ user_token }}
-+            {%- if message.content is string -%}
-+                {{ message.content }}
-+            {%- elif message.content is mapping and "parts" in message.content -%}
-+                {%- set parts = message.content.parts -%}
-+                {%- for part in parts -%}
-+                    {%- if part.type == "text" -%}
-+                        {{ part.text }}
-+                    {%- elif part.type == "image" or part.type == "image_url" or part.type == "input_image" -%}
-+                        {{ image_token }}
-+                    {%- elif part.type == "audio" or part.type == "audio_url" or part.type == "input_audio" -%}
-+                        {{ audio_token }}
-+                    {%- else -%}
-+                        {{- raise_exception("Invalid user part: " + part.type) -}}
-+                    {%- endif -%}
-+                {%- endfor -%}
-+            {%- elif message.content is not string and message.content is not mapping and message.content is iterable -%}
-+                {%- for part in message.content -%}
-+                    {%- if part.type == "text" -%}
-+                        {{ part.text }}
-+                    {%- elif part.type == "image" or part.type == "image_url" or part.type == "input_image" -%}
-+                        {{ image_token }}
-+                    {%- elif part.type == "audio" or part.type == "audio_url" or part.type == "input_audio" -%}
-+                        {{ audio_token }}
-+                    {%- else -%}
-+                        {{- raise_exception("Invalid user part: " + part.type) -}}
-+                    {%- endif -%}
-+                {%- endfor -%}
-+            {%- else -%}
-+                {{- raise_exception("Invalid user message: " + message.role) -}}
-+            {%- endif -%}
-+            {{ end_user_token }}
-+        {%- endif -%}
-+    {%- elif message.role == 'assistant' -%}
-+        {%- if not ns.in_assistant -%}
-+            {{ assistant_token }}
-+            {%- set ns.in_assistant = true -%}
-+        {%- endif -%}
-+        {%- if "content" in message -%}
-+            {%- if message.content is string and (ns.assistant_format is none or ns.assistant_format == "string") -%}
-+                {%- if ns.in_tool -%}
-+                    {{ tool_output_end_token }}
-+                    {%- set ns.in_tool = false -%}
-+                {%- endif -%}
-+                {%- set ns.assistant_format = "string" -%}
-+                {{ message.content }}
-+            {%- elif message.content is mapping and "blocks" in message.content and (ns.assistant_format is none or ns.assistant_format == "mapping") -%}
-+                {%- set ns.assistant_format = "mapping" -%}
-+                {%- set blocks = message.content.blocks -%}
-+                {%- for block in blocks -%}
-+                    {%- if block.type == 'thoughts' -%}
-+                        {%- if ns.in_tool -%}
-+                            {{ tool_output_end_token }}
-+                            {%- set ns.in_tool = false -%}
-+                        {%- endif -%}
-+                        {%- if not ns.in_inner -%}
-+                            {%- set ns.in_inner = true -%}
-+                            {{ inner_token }}
-+                        {%- endif -%}
-+                        {{ block.text }}
-+                    {%- elif block.type == 'tool_calls' -%}
-+                        {%- if ns.in_tool -%}
-+                            {{ tool_output_end_token }}
-+                            {%- set ns.in_tool = false -%}
-+                        {%- endif -%}
-+                        {%- if ns.in_inner and not loop.first and block.calls|length == 1 and block.calls[0].name == 'display_answers' -%}
-+                            {%- set ns.in_inner = false -%}
-+                            {{ outer_token }}
-+                        {%- endif -%}
-+                        {{ tool_calls_token + '[' }}
-+                        {%- for tool_call in block.calls -%}
-+                            {{- render_tool_call(tool_call) }}
-+                            {%- if not loop.last -%}
-+                                {{- ", " }}
-+                            {%- endif -%}
-+                        {%- endfor -%}
-+                        {{ ']' + end_tool_calls_token }}
-+                        {%- set ns.waiting_for_tool_outputs = true -%}
-+                    {%- elif block.type == 'tool_outputs' -%}
-+                        {%- if ns.in_tool -%}
-+                            {{- raise_exception("Cannot have both tool outputs as separate messages and tool outputs as blocks") -}}
-+                        {%- endif -%}
-+                        {{ tool_output_start_token }}
-+                        {%- for tool_output in block.outputs -%}
-+                            {{- tool_output.output }}
-+                            {%- if not loop.last -%}
-+                                {{- ", " }}
-+                            {%- endif -%}
-+                        {%- endfor -%}
-+                        {{- tool_output_end_token }}
-+                        {%- set ns.waiting_for_tool_outputs = false -%}
-+                    {%- elif block.type == 'response' -%}
-+                        {%- if ns.in_tool -%}
-+                            {{ tool_output_end_token }}
-+                            {%- set ns.in_tool = false -%}
-+                        {%- endif -%}
-+                        {%- if (not loop.first and ns.in_inner) or (ns.in_assistant and ns.in_inner) -%}
-+                            {%- set ns.in_inner = false -%}
-+                            {{ outer_token }}
-+                        {%- endif -%}
-+                        {{ block.text }}
-+                    {%- else -%}
-+                        {{- raise_exception("Invalid assistant block type: " + block.type) -}}
-+                    {%- endif -%}
-+                {%- endfor -%}
-+            {%- else -%}
-+                {{- raise_exception("Invalid assistant content") -}}
-+            {%- endif -%}
-+        {%- else -%}
-+            {{- raise_exception("Invalid assistant message") -}}
-+        {%- endif -%}
-+        {%- if "tool_calls" in message and message.tool_calls -%}
-+            {{ tool_calls_token + '[' }}
-+            {%- for tool_call in message.tool_calls -%}
-+                {%- if tool_call.type is defined and tool_call.type != 'function' -%}
-+                    {{- raise_exception("Invalid tool call type: " + tool_call.type) -}}
-+                {%- endif -%}
-+                {{- render_tool_call(tool_call) }}
-+                {%- if not loop.last -%}
-+                    {{- ", " }}
-+                {%- endif -%}
-+            {%- endfor -%}
-+            {{ ']' + end_tool_calls_token }}
-+            {%- set ns.waiting_for_tool_outputs = true -%}
-+        {%- endif -%}
-+    {%- elif message.role == 'tool' -%}
-+        {%- if not ns.in_assistant -%}
-+            {{- raise_exception("Tool message outside of assistant") -}}
-+        {%- endif -%}
-+        {%- if not ns.in_tool -%}
-+            {{ tool_output_start_token }}
-+            {%- set ns.in_tool = true -%}
-+        {%- else -%}
-+            {{ ", "}}
-+        {%- endif -%}
-+        {{ message.content }}
-+        {%- set ns.waiting_for_tool_outputs = false -%}
-+    {%- else -%}
-+        {{- raise_exception("Invalid message role") -}}
-+    {%- endif -%}
-+{%- endfor -%}
-+{%- if ns.in_tool -%}
-+    {{ tool_output_end_token }}
-+{%- endif -%}
-+{%- if ns.in_assistant and not (continue_assistant_message is defined and continue_assistant_message) and not ns.waiting_for_tool_outputs -%}
-+    {{ end_assistant_token }}
-+{%- endif -%}
-+{%- if add_generation_prompt -%}
-+    {{ assistant_token }}
-+{%- endif -%}
-diff -ruN a/src/llama-arch.cpp b/src/llama-arch.cpp
---- a/src/llama-arch.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/src/llama-arch.cpp	2026-11-26 14:29:04.471313818 +0100
-@@ -212,6 +212,7 @@
-     { LLM_KV_GENERAL_SAMPLING_MIROSTAT_ETA,          "general.sampling.mirostat_eta"         },
-     { LLM_KV_GENERAL_NAME,                           "general.name"                          },
-     { LLM_KV_GENERAL_AUTHOR,                         "general.author"                        },
-+    { LLM_KV_VOCAB_SIZE_OUT,                    "%s.vocab_size_out"                    },
-     { LLM_KV_GENERAL_VERSION,                        "general.version"                       },
-     { LLM_KV_GENERAL_URL,                            "general.url"                           },
-     { LLM_KV_GENERAL_DESCRIPTION,                    "general.description"                   },
- 
-diff -ruN a/src/llama-arch.h b/src/llama-arch.h
---- a/src/llama-arch.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/src/llama-arch.h	2026-11-26 14:29:04.471601082 +0100
-@@ -216,6 +216,7 @@
-     LLM_KV_GENERAL_SAMPLING_MIROSTAT_ETA,
-     LLM_KV_GENERAL_NAME,
-     LLM_KV_GENERAL_AUTHOR,
-+    LLM_KV_VOCAB_SIZE_OUT,
-     LLM_KV_GENERAL_VERSION,
-     LLM_KV_GENERAL_URL,
-     LLM_KV_GENERAL_DESCRIPTION,
-diff -ruN a/src/llama-hparams.h b/src/llama-hparams.h
---- a/src/llama-hparams.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/src/llama-hparams.h	2026-11-26 14:29:04.471770435 +0100
-@@ -313,6 +313,9 @@
-     float    lilicorr_vector_eps     = 0.0f;
-     float    lilicorr_logit_scale    = 0.0f;
- 
-+    // output vocabulary size (0 = use the tokenizer vocabulary size)
-+    uint32_t n_vocab_out_impl = 0;
-+
-     // llama4 smallthinker
-     uint32_t n_moe_layer_step        = 0;
-     uint32_t n_no_rope_layer_step    = 4;
-diff -ruN a/src/llama-model.cpp b/src/llama-model.cpp
---- a/src/llama-model.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/src/llama-model.cpp	2026-11-26 14:29:04.472078799 +0100
-@@ -1586,6 +1586,7 @@
-     }
- 
-     ml.get_key(LLM_KV_CONTEXT_LENGTH,          hparams.n_ctx_train);
-+    ml.get_key(LLM_KV_VOCAB_SIZE_OUT,          hparams.n_vocab_out_impl, false);
-     ml.get_key(LLM_KV_EMBEDDING_LENGTH,        hparams.n_embd);
-     ml.get_key(LLM_KV_EMBEDDING_LENGTH_OUT,    hparams.n_embd_out_impl, false);
-     ml.get_key(LLM_KV_ATTENTION_CAUSAL,        hparams.causal_attn,     false);
-diff -ruN a/src/models/apertus.cpp b/src/models/apertus.cpp
---- a/src/models/apertus.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/src/models/apertus.cpp	2026-11-26 14:29:04.472437164 +0100
-@@ -1,4 +1,5 @@
- #include "models.h"
-+#include <float.h>
- 
- void llama_model_apertus::load_arch_hparams(llama_model_loader & ml) {
-     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
-@@ -10,6 +11,7 @@
- 
-     switch (hparams.n_layer()) {
-         case 32: type = LLM_TYPE_8B; break;
-+        case 80: type = LLM_TYPE_70B; break;
-         default: type = LLM_TYPE_UNKNOWN;
-     }
- }
-@@ -17,11 +19,16 @@
- void llama_model_apertus::load_arch_tensors(llama_model_loader &) {
-     LLAMA_LOAD_LOCALS;
- 
-+    const int64_t n_vocab_out = hparams.n_vocab_out_impl > 0 ? hparams.n_vocab_out_impl : n_vocab;
-+    if (n_vocab_out > n_vocab) {
-+        throw std::runtime_error("output vocabulary size exceeds tokenizer vocabulary size");
-+    }
-+
-     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, 0);
- 
-     // output
-     output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), { n_embd }, 0);
--    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), { n_embd, n_vocab }, 0);
-+    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), { n_embd, n_vocab_out }, 0);
- 
-     for (int i = 0; i < n_layer; ++i) {
-         auto & layer = layers[i];
-@@ -158,6 +165,17 @@
-     // lm_head
-     cur = build_lora_mm(model.output, cur, model.output_s);
- 
-+    if (hparams.n_vocab_out_impl > 0 && hparams.n_vocab_out_impl < model.vocab.n_tokens()) {
-+        const int64_t n_vocab = model.vocab.n_tokens();
-+        const int64_t n_vocab_out = hparams.n_vocab_out_impl;
-+
-+        ggml_tensor * output_padding = ggml_fill(
-+            ctx0,
-+            ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_vocab - n_vocab_out, cur->ne[1]),
-+            -FLT_MAX);
-+        cur = ggml_concat(ctx0, cur, output_padding, 0);
-+    }
-+
-     cb(cur, "result_output", -1);
-     res->t_logits = cur;
- }
 diff -ruN a/tools/mtmd/CMakeLists.txt b/tools/mtmd/CMakeLists.txt
---- a/tools/mtmd/CMakeLists.txt	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/CMakeLists.txt	2026-11-26 14:29:04.472589196 +0100
+--- a/tools/mtmd/CMakeLists.txt	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/CMakeLists.txt	2026-12-04 14:13:48.661023238 +0100
 @@ -41,6 +41,8 @@
              models/chatterbox-gen.cpp
              models/chatterbox-spkenc.cpp
@@ -798,7 +269,7 @@ diff -ruN a/tools/mtmd/CMakeLists.txt b/tools/mtmd/CMakeLists.txt
              models/dots3note.cpp
 diff -ruN a/tools/mtmd/models/apertus-audio.cpp b/tools/mtmd/models/apertus-audio.cpp
 --- a/tools/mtmd/models/apertus-audio.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ b/tools/mtmd/models/apertus-audio.cpp	2026-11-26 14:29:04.472773769 +0100
++++ b/tools/mtmd/models/apertus-audio.cpp	2026-12-04 14:13:48.661529954 +0100
 @@ -0,0 +1,210 @@
 +#include "models.h"
 +
@@ -1012,7 +483,7 @@ diff -ruN a/tools/mtmd/models/apertus-audio.cpp b/tools/mtmd/models/apertus-audi
 +}
 diff -ruN a/tools/mtmd/models/apertus-vision.cpp b/tools/mtmd/models/apertus-vision.cpp
 --- a/tools/mtmd/models/apertus-vision.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ b/tools/mtmd/models/apertus-vision.cpp	2026-11-26 14:29:04.472899831 +0100
++++ b/tools/mtmd/models/apertus-vision.cpp	2026-12-04 14:13:48.661602655 +0100
 @@ -0,0 +1,158 @@
 +#include "models.h"
 +
@@ -1173,8 +644,8 @@ diff -ruN a/tools/mtmd/models/apertus-vision.cpp b/tools/mtmd/models/apertus-vis
 +    return gf;
 +}
 diff -ruN a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
---- a/tools/mtmd/models/models.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/models/models.h	2026-11-26 14:29:04.473072874 +0100
+--- a/tools/mtmd/models/models.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/models/models.h	2026-12-04 14:13:48.661733997 +0100
 @@ -1050,3 +1050,13 @@
      using mtmd_graph::mtmd_graph;
      ggml_cgraph * build() override;
@@ -1190,9 +661,9 @@ diff -ruN a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
 +    ggml_cgraph * build() override;
 +};
 diff -ruN a/tools/mtmd/mtmd-audio.cpp b/tools/mtmd/mtmd-audio.cpp
---- a/tools/mtmd/mtmd-audio.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-audio.cpp	2026-11-26 14:29:04.473311767 +0100
-@@ -2094,6 +2094,47 @@
+--- a/tools/mtmd/mtmd-audio.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-audio.cpp	2026-12-04 14:13:48.662178142 +0100
+@@ -2116,6 +2116,47 @@
  }
  
  //
@@ -1241,9 +712,9 @@ diff -ruN a/tools/mtmd/mtmd-audio.cpp b/tools/mtmd/mtmd-audio.cpp
  //
  
 diff -ruN a/tools/mtmd/mtmd-audio.h b/tools/mtmd/mtmd-audio.h
---- a/tools/mtmd/mtmd-audio.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-audio.h	2026-11-26 14:29:04.473529100 +0100
-@@ -206,6 +206,14 @@
+--- a/tools/mtmd/mtmd-audio.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-audio.h	2026-12-04 14:13:48.662433535 +0100
+@@ -210,6 +210,14 @@
      bool process(const float * samples, size_t n_samples, std::vector<mtmd_audio_mel> & output, bool shape_only) const override;
  };
  
@@ -1259,8 +730,8 @@ diff -ruN a/tools/mtmd/mtmd-audio.h b/tools/mtmd/mtmd-audio.h
      mtmd_audio_preprocessor_qwen3a(const mtmd_model * model) : mtmd_audio_preprocessor(model) {}
      mtmd_audio_preprocessor_qwen3a(const mtmd_hparams & hparams, ggml_backend_sched_t sched) : mtmd_audio_preprocessor(hparams, sched) {}
 diff -ruN a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
---- a/tools/mtmd/mtmd-graph.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-graph.cpp	2026-11-26 14:29:04.473672752 +0100
+--- a/tools/mtmd/mtmd-graph.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-graph.cpp	2026-12-04 14:13:48.662583807 +0100
 @@ -1179,6 +1179,14 @@
              {
                  builder = std::make_unique<mtmd_graph_granite4_vision>(ctx, img);
@@ -1277,8 +748,8 @@ diff -ruN a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
              GGML_ABORT("missing cgraph builder");
      }
 diff -ruN a/tools/mtmd/mtmd-helper.cpp b/tools/mtmd/mtmd-helper.cpp
---- a/tools/mtmd/mtmd-helper.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-helper.cpp	2026-11-26 14:29:04.473892975 +0100
+--- a/tools/mtmd/mtmd-helper.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-helper.cpp	2026-12-04 14:13:48.662961042 +0100
 @@ -192,6 +192,62 @@
      return 0;
  }
@@ -1362,8 +833,8 @@ diff -ruN a/tools/mtmd/mtmd-helper.cpp b/tools/mtmd/mtmd-helper.cpp
              LOG_ERR("failed to decode %s\n", name);
              return ret;
 diff -ruN a/tools/mtmd/mtmd-helper.h b/tools/mtmd/mtmd-helper.h
---- a/tools/mtmd/mtmd-helper.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-helper.h	2026-11-26 14:29:04.474097008 +0100
+--- a/tools/mtmd/mtmd-helper.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-helper.h	2026-12-04 14:13:48.663310446 +0100
 @@ -209,6 +209,18 @@
                                                  mtmd_helper_post_decode_callback callback,
                                                  void * user_data);
@@ -1384,8 +855,8 @@ diff -ruN a/tools/mtmd/mtmd-helper.h b/tools/mtmd/mtmd-helper.h
  // video input helpers (requires ffmpeg/ffprobe installed on the system, or a mtmd_helper_video_decoder)
  // the notion of video only exists at the helper level, it is not visible to the core mtmd library
 diff -ruN a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
---- a/tools/mtmd/mtmd-image.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-image.cpp	2026-11-26 14:29:04.474288461 +0100
+--- a/tools/mtmd/mtmd-image.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-image.cpp	2026-12-04 14:13:48.663672121 +0100
 @@ -993,6 +993,69 @@
      return output;
  }
@@ -1457,8 +928,8 @@ diff -ruN a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
  // mtmd_image_preprocessor_longest_edge
  //
 diff -ruN a/tools/mtmd/mtmd-image.h b/tools/mtmd/mtmd-image.h
---- a/tools/mtmd/mtmd-image.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-image.h	2026-11-26 14:29:04.474498344 +0100
+--- a/tools/mtmd/mtmd-image.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-image.h	2026-12-04 14:13:48.664087926 +0100
 @@ -135,6 +135,22 @@
  // resize image to multiple of patch_size*n_merge, while preserving aspect ratio
  // if image_resize_pad is true, the resized image will be padded, otherwise it will be either stretched or center-cropped depending on image_resize_pad
@@ -1483,8 +954,8 @@ diff -ruN a/tools/mtmd/mtmd-image.h b/tools/mtmd/mtmd-image.h
      mtmd_image_preprocessor_dyn_size(const mtmd_model * model) : mtmd_image_preprocessor(model) {}
      mtmd_image_preprocessor_dyn_size(const mtmd_hparams & hparams) : mtmd_image_preprocessor(hparams) {}
 diff -ruN a/tools/mtmd/mtmd-impl.h b/tools/mtmd/mtmd-impl.h
---- a/tools/mtmd/mtmd-impl.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-impl.h	2026-11-26 14:29:04.474640246 +0100
+--- a/tools/mtmd/mtmd-impl.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-impl.h	2026-12-04 14:13:48.664406910 +0100
 @@ -54,6 +54,13 @@
  #define KEY_IMAGE_SIZE              "clip.vision.image_size"
  #define KEY_IMAGE_MIN_PIXELS        "clip.vision.image_min_pixels"
@@ -1557,8 +1028,8 @@ diff -ruN a/tools/mtmd/mtmd-impl.h b/tools/mtmd/mtmd-impl.h
      { PROJECTOR_TYPE_GLMA,              "glma"},
      { PROJECTOR_TYPE_HIGGS_AUDIO,       "higgs_audio"},
 diff -ruN a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
---- a/tools/mtmd/mtmd-model.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-model.cpp	2026-11-26 14:32:20.150444043 +0100
+--- a/tools/mtmd/mtmd-model.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-model.cpp	2026-12-04 14:13:48.664939687 +0100
 @@ -11,6 +11,7 @@
  #include <algorithm>
  #include <cassert>
@@ -1844,8 +1315,8 @@ diff -ruN a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
              GGML_ABORT("Unknown projector type");
      }
 diff -ruN a/tools/mtmd/mtmd-model.h b/tools/mtmd/mtmd-model.h
---- a/tools/mtmd/mtmd-model.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-model.h	2026-11-26 14:29:04.475772533 +0100
+--- a/tools/mtmd/mtmd-model.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-model.h	2026-12-04 14:13:48.665936179 +0100
 @@ -148,6 +148,19 @@
      int32_t muse_glimmer_patch_temporal = 0;
      int32_t muse_glimmer_sparse_factor  = 0;
@@ -1966,8 +1437,8 @@ diff -ruN a/tools/mtmd/mtmd-model.h b/tools/mtmd/mtmd-model.h
  
      // for M-RoPE, this will be the number of token positions in X and Y directions
 diff -ruN a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
---- a/tools/mtmd/mtmd-subcontext.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-subcontext.cpp	2026-11-26 14:29:04.476018876 +0100
+--- a/tools/mtmd/mtmd-subcontext.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-subcontext.cpp	2026-12-04 14:13:48.666334854 +0100
 @@ -373,11 +373,12 @@
      return encode_batch(n_threads, &imgs, out_vec);
  }
@@ -2057,8 +1528,8 @@ diff -ruN a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
          // sanity check (assuming that all images in batch have the same number of tokens, so we only check the first one)
          const int n_tokens_out = embeddings->ne[1];
 diff -ruN a/tools/mtmd/mtmd-subcontext.h b/tools/mtmd/mtmd-subcontext.h
---- a/tools/mtmd/mtmd-subcontext.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd-subcontext.h	2026-11-26 14:29:04.476294230 +0100
+--- a/tools/mtmd/mtmd-subcontext.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd-subcontext.h	2026-12-04 14:13:48.666933632 +0100
 @@ -135,6 +135,7 @@
      int n_threads = 1;
      const mtmd_image_f32_batch * imgs = nullptr;
@@ -2077,8 +1548,8 @@ diff -ruN a/tools/mtmd/mtmd-subcontext.h b/tools/mtmd/mtmd-subcontext.h
      // n_frames_max is the maximum number of encoder frames per encode() call, free the result with delete
      mtmd_subctx_enc_state * enc_state_init(int32_t n_frames_max);
 diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
---- a/tools/mtmd/mtmd.cpp	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd.cpp	2026-11-26 14:32:20.149507620 +0100
+--- a/tools/mtmd/mtmd.cpp	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd.cpp	2026-12-04 14:21:48.674020816 +0100
 @@ -49,7 +49,7 @@
  }
  
@@ -2181,26 +1652,28 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  
      // generation context
      std::unique_ptr<mtmd_subcontext> ctx_gen_a; // audio
-@@ -1000,8 +1043,11 @@
+@@ -1000,9 +1043,13 @@
              }
          }
  
 -        // if both vision and audio mmproj are present, we need to validate their n_embd
+-        // deepstack vision rows are wider (e.g. Qwen3-Omni); the audio rows are zero-padded to that width
 -        if (ctx_v && ctx_a) {
 +        const bool vision_tokens = ctx_v && ctx_v->model.outputs_tokens();
 +        const bool audio_tokens = ctx_a && ctx_a->model.outputs_tokens();
 +
 +        // Compare only projectors that produce embeddings.
++        // deepstack vision rows are wider (e.g. Qwen3-Omni); the audio rows are zero-padded to that width.
++        // Discrete tokenizers do not share an embedding width.
 +        if (ctx_v && ctx_a && !vision_tokens && !audio_tokens) {
              int n_embd_v = ctx_v->model.n_mmproj_embd();
              int n_embd_a = ctx_a->model.n_mmproj_embd();
-             if (n_embd_v != n_embd_a) {
-@@ -1011,15 +1057,18 @@
+             if (n_embd_a <= 0) {
+@@ -1017,14 +1064,17 @@
              }
          }
  
--        // since we already validate n_embd of vision and audio mmproj,
--        // we can safely assume that they are the same
+-        // the vision width is the row width of the context, the audio rows are padded to it
 -        // a gen-only mmproj is validated below
 -        int n_embd_mmproj = ctx_v || ctx_a ? (ctx_v ? ctx_v : ctx_a)->model.n_mmproj_embd() : n_embd_text;
 -        if (n_embd_text > 0 && n_embd_text != n_embd_mmproj) {
@@ -2208,11 +1681,10 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
 -                "mismatch between text model (n_embd = %d) and mmproj (n_embd = %d)\n"
 -                "hint: you may be using wrong mmproj\n",
 -                n_embd_text, n_embd_mmproj));
-+        // discrete tokenizers do not share an embedding width with the text model
++        // Discrete tokenizers do not share an embedding width with the text model.
++        // The vision width is the row width of the context; audio rows are padded to it.
++        // A gen-only mmproj is validated below.
 +        if (!vision_tokens && !audio_tokens) {
-+            // since we already validate n_embd of vision and audio mmproj,
-+            // we can safely assume that they are the same
-+            // a gen-only mmproj is validated below
 +            int n_embd_mmproj = ctx_v || ctx_a ? (ctx_v ? ctx_v : ctx_a)->model.n_mmproj_embd() : n_embd_text;
 +            if (n_embd_text > 0 && n_embd_text != n_embd_mmproj) {
 +                throw std::runtime_error(mtmd_format(
@@ -2223,7 +1695,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
          }
          if (ctx_gen_a) {
              int n_embd_gen = ctx_gen_a->model.n_mmproj_embd();
-@@ -1415,6 +1464,10 @@
+@@ -1420,6 +1470,10 @@
                      img_end = "\n";
                      image_preproc = std::make_unique<mtmd_image_preprocessor_granite>(models.v.get());
                  } break;
@@ -2234,7 +1706,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
              default:
                  throw std::runtime_error(mtmd_format("%s: unexpected vision projector type %d\n", __func__, proj));
          }
-@@ -1567,6 +1620,12 @@
+@@ -1572,6 +1626,12 @@
                  {
                      audio_preproc = std::make_unique<mtmd_audio_preprocessor_chatterbox_ref>(models.a.get(), cbx_is_mtl(*models.a));
                  } break;
@@ -2247,7 +1719,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
              default:
                  throw std::runtime_error(mtmd_format("%s: unexpected audio projector type %d\n", __func__, proj));
          }
-@@ -2138,6 +2197,26 @@
+@@ -2143,6 +2203,26 @@
                      image_tokens->image_idx = n_images_added;
                      GGML_ASSERT(n_tokens == (size_t)image_tokens->n_tokens());
                  }
@@ -2274,7 +1746,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  
                  mtmd_image_f32_batch batch_f32;
                  batch_f32.is_audio = false;
-@@ -2583,7 +2662,8 @@
+@@ -2588,7 +2668,8 @@
      }
  }
  
@@ -2284,7 +1756,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
      mtmd_subcontext * sctx = ctx->ctx_v.get();
      if (!sctx) {
          LOG_ERR("%s: this API does not support non-vision input, please use mtmd_encode_chunk instead\n", __func__);
-@@ -2592,7 +2672,12 @@
+@@ -2597,7 +2678,12 @@
  
      int n_embd_out = ctx->n_embd_out();
      auto n_tokens_out = image_tokens->n_tokens();
@@ -2298,7 +1770,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  
      if (image_tokens->is_placeholder()) {
          LOG_ERR("%s: image tokens batch is placeholder\n", __func__);
-@@ -2619,7 +2704,32 @@
+@@ -2624,7 +2710,32 @@
  
      bool ok = sctx->encode_batch(ctx->n_threads,
          &image_tokens->batch_f32,
@@ -2332,7 +1804,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  
      return ok ? 0 : 1;
  }
-@@ -2641,9 +2751,9 @@
+@@ -2646,9 +2757,9 @@
      return true;
  }
  
@@ -2344,7 +1816,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  }
  
  // fish_s2_spkenc: one backbone row per reference frame, the codes go to ctx->gen_ref, see mtmd_gen_state_set_ref()
-@@ -2717,7 +2827,7 @@
+@@ -2722,7 +2833,7 @@
      return 0;
  }
  
@@ -2353,7 +1825,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
      ctx->gen_ref = {}; // see mtmd_gen_state_set_ref()
      if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
          LOG_WRN("mtmd_encode_chunk has no effect for text chunks\n");
-@@ -2735,7 +2845,7 @@
+@@ -2740,7 +2851,7 @@
              LOG_ERR("%s: image tokens batch is placeholder\n", __func__);
              return 1;
          }
@@ -2362,7 +1834,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
      } else if (chunk->type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
          if (chunk->tokens_audio == nullptr) {
              LOG_ERR("%s: audio tokens are null\n", __func__);
-@@ -2746,12 +2856,17 @@
+@@ -2751,12 +2862,17 @@
              return 1;
          }
          const auto & track = chunk->tokens_audio->track;
@@ -2378,24 +1850,31 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
 +                return 1;
 +            }
              if (track->embd.empty()) {
-                 track->embd.resize((size_t) track->n_tokens * ctx->n_embd_out());
-                 if (!mtmd_audio_batch_encode(ctx, track->batch_f32, track->source.get(), 0, track->embd)) {
-@@ -2780,8 +2895,12 @@
-         if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_QWEN3TTS_SPKENC && chunk->tokens_audio->batch_f32.entries.size() == 2) {
+                 // no padding here: this path requires n_embd_out() to equal the audio width
+                 // (soundtrack tracks are LFM3-only today, models without deepstack vision)
+@@ -2788,12 +2904,18 @@
              return mtmd_qwen3tts_ref_encode(ctx, chunk->tokens_audio.get(), out_embd);
          }
--        out_embd.resize((size_t)chunk->tokens_audio->n_tokens * ctx->n_embd_out());
+         // the audio graph writes rows of the audio width; pad to the vision width if wider
++        // discrete tokenizers write token ids, not embedding rows
+         const size_t n_tokens = chunk->tokens_audio->n_tokens;
+         const size_t n_embd_a = ctx->ctx_a->model.n_mmproj_embd();
+         const size_t n_embd_out = ctx->n_embd_out();
+-        out_embd.resize(n_tokens * n_embd_a);
 -        bool ok = mtmd_audio_batch_encode(ctx, chunk->tokens_audio->batch_f32, chunk->tokens_audio->source.get(), chunk->tokens_audio->source_idx, out_embd);
+-        if (ok && n_embd_out != n_embd_a) {
++        const bool audio_tokens = ctx->ctx_a->model.outputs_tokens();
 +        out_embd.clear();
-+        if (!ctx->ctx_a->model.outputs_tokens()) {
-+            out_embd.resize((size_t)chunk->tokens_audio->n_tokens * ctx->n_embd_out());
++        if (!audio_tokens) {
++            out_embd.resize(n_tokens * n_embd_a);
 +        }
 +        bool ok = mtmd_audio_batch_encode(ctx, chunk->tokens_audio->batch_f32, chunk->tokens_audio->source.get(), chunk->tokens_audio->source_idx, out_embd,
-+                                          ctx->ctx_a->model.outputs_tokens() ? &out_tokens : nullptr);
++                                          audio_tokens ? &out_tokens : nullptr);
++        if (ok && !audio_tokens && n_embd_out != n_embd_a) {
+             mtmd_audio_embd_pad_rows(out_embd, n_tokens, n_embd_a, n_embd_out);
+         }
          return ok ? 0 : 1;
-     }
- 
-@@ -2793,7 +2912,7 @@
+@@ -2807,7 +2929,7 @@
      // this is the non-batching version
      std::lock_guard<std::mutex> lock(ctx->compute_mutex);
      try {
@@ -2404,7 +1883,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
      } catch (const std::exception & e) {
          LOG_ERR("%s: error: %s\n", __func__, e.what());
          return 1;
-@@ -2803,7 +2922,7 @@
+@@ -2817,7 +2939,7 @@
  int32_t mtmd_encode(mtmd_context * ctx, const mtmd_image_tokens * image_tokens) {
      std::lock_guard<std::mutex> lock(ctx->compute_mutex);
      try {
@@ -2413,7 +1892,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
      } catch (const std::exception & e) {
          LOG_ERR("%s: error: %s\n", __func__, e.what());
          return 1;
-@@ -2811,7 +2930,12 @@
+@@ -2825,7 +2947,12 @@
  }
  
  float * mtmd_get_output_embd(mtmd_context * ctx) {
@@ -2427,7 +1906,7 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  }
  
  //
-@@ -4632,7 +4756,8 @@
+@@ -4646,7 +4773,8 @@
      int32_t res = mtmd_encode_chunk_impl(
          batch->ctx,
          batch_chunk.get(),
@@ -2438,8 +1917,8 @@ diff -ruN a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
  }
  
 diff -ruN a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
---- a/tools/mtmd/mtmd.h	2026-11-26 08:38:27.000000000 +0100
-+++ b/tools/mtmd/mtmd.h	2026-11-26 14:29:04.476803328 +0100
+--- a/tools/mtmd/mtmd.h	2026-12-04 08:17:21.000000000 +0100
++++ b/tools/mtmd/mtmd.h	2026-12-04 14:13:48.668058156 +0100
 @@ -366,6 +366,9 @@
  // llama_model_n_embd_inp(model) * mtmd_input_chunk_get_n_tokens(chunk) * sizeof(float)
  MTMD_API float * mtmd_get_output_embd(mtmd_context * ctx);
